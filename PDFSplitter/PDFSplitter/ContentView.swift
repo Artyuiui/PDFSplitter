@@ -24,25 +24,25 @@ enum ExportFormat: String, CaseIterable {
 
 // MARK: - 2. ฟังก์ชันแยกและแปลง PDF (Core Logic)
 func splitPDF(pdfURL: URL, format: ExportFormat) throws -> URL {
-    guard let pdfDocument = PDFDocument(url: pdfURL) else {
+    guard let pdfDocument = PDFDocument(url: pdfURL), !pdfDocument.isLocked, pdfDocument.pageCount > 0 else {
         throw NSError(domain: "PDFSplitter", code: 1, userInfo: [NSLocalizedDescriptionKey: "ไม่สามารถเปิดไฟล์ PDF ได้"])
     }
 
     let fileManager = FileManager.default
     let pdfFileName = pdfURL.deletingPathExtension().lastPathComponent
     
-    // สร้างโฟลเดอร์ผลลัพธ์ใน Temporary Directory
+    // แยกโฟลเดอร์ของแต่ละรอบเพื่อไม่ให้ผลลัพธ์เก่าถูกเขียนทับ
     let destinationFolderURL = fileManager.temporaryDirectory
-        .appendingPathComponent(pdfFileName + " แยกหน้า")
-        .appendingPathComponent(format.rawValue)
-
-    if fileManager.fileExists(atPath: destinationFolderURL.path) {
-        try fileManager.removeItem(at: destinationFolderURL)
+        .appendingPathComponent("\(pdfFileName) แยกหน้า-\(format.rawValue)-\(UUID().uuidString)", isDirectory: true)
+    try fileManager.createDirectory(at: destinationFolderURL, withIntermediateDirectories: false, attributes: nil)
+    var didFinish = false
+    defer {
+        if !didFinish { try? fileManager.removeItem(at: destinationFolderURL) }
     }
-    try fileManager.createDirectory(at: destinationFolderURL, withIntermediateDirectories: true, attributes: nil)
+    let writeError = NSError(domain: "PDFSplitter", code: 3, userInfo: [NSLocalizedDescriptionKey: "ไม่สามารถบันทึกผลลัพธ์ได้ครบทุกหน้า"])
 
     for pageNum in 0..<pdfDocument.pageCount {
-        guard let pdfPage = pdfDocument.page(at: pageNum) else { continue }
+        guard let pdfPage = pdfDocument.page(at: pageNum) else { throw writeError }
         
         let fileName = "\(pdfFileName)_Page_\(pageNum + 1)"
         let outputURL = destinationFolderURL.appendingPathComponent(fileName).appendingPathExtension(format.fileExtension)
@@ -51,7 +51,7 @@ func splitPDF(pdfURL: URL, format: ExportFormat) throws -> URL {
         case .pdf:
             let singlePageDocument = PDFDocument()
             singlePageDocument.insert(pdfPage, at: 0)
-            singlePageDocument.write(to: outputURL)
+            guard singlePageDocument.write(to: outputURL) else { throw writeError }
             
         case .png, .jpg:
             #if canImport(UIKit)
@@ -73,15 +73,15 @@ func splitPDF(pdfURL: URL, format: ExportFormat) throws -> URL {
                 imageData = image.jpegData(compressionQuality: 0.8)
             }
             
-            if let data = imageData {
-                try data.write(to: outputURL)
-            }
+            guard let data = imageData else { throw writeError }
+            try data.write(to: outputURL, options: .atomic)
             #else
             throw NSError(domain: "PDFSplitter", code: 2, userInfo: [NSLocalizedDescriptionKey: "ไม่รองรับการแปลงรูปภาพบนแพลตฟอร์มนี้"])
             #endif
         }
     }
     
+    didFinish = true
     return destinationFolderURL
 }
 
